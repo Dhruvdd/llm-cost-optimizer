@@ -1,0 +1,82 @@
+[tool.poetry]
+name = "llm-cost-optimizer"
+version = "0.1.0"
+description = "Monitor, analyze, and optimize LLM API costs across providers (OpenAI, Anthropic)."
+authors = ["Dhruv Dasadia <dasadiadhruv11@gmail.com>"]
+readme = "README.md"
+license = "MIT"
+homepage = "https://github.com/Dhruvdd/llm-cost-optimizer"
+repository = "https://github.com/Dhruvdd/llm-cost-optimizer"
+keywords = ["llm", "openai", "anthropic", "cost-optimization", "monitoring", "observability"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+]
+packages = [{ include = "llm_cost_optimizer", from = "sdk" }]
+
+[tool.poetry.dependencies]
+python = "^3.9"
+# Core SDK runtime (kept lean — `pip install llm-cost-optimizer`)
+httpx = "^0.26.0"
+tiktoken = "^0.6.0"
+# Self-hosted backend + dashboard: `pip install 'llm-cost-optimizer[server]'`
+fastapi = {version = "^0.109.0", optional = true}
+uvicorn = {extras = ["standard"], version = "^0.27.0", optional = true}
+sqlalchemy = {version = "^2.0.25", optional = true}
+pydantic = {version = "^2.5.3", optional = true}
+python-dotenv = {version = "^1.0.0", optional = true}
+psycopg2-binary = {version = "^2.9.9", optional = true}
+# Provider SDKs (bring your own): `pip install 'llm-cost-optimizer[openai]'`
+openai = {version = ">=1.12", optional = true}
+anthropic = {version = ">=0.18", optional = true}
+
+[tool.poetry.extras]
+server = ["fastapi", "uvicorn", "sqlalchemy", "pydantic", "python-dotenv"]
+postgres = ["psycopg2-binary"]
+openai = ["openai"]
+anthropic = ["anthropic"]
+all = ["fastapi", "uvicorn", "sqlalchemy", "pydantic", "python-dotenv", "psycopg2-binary", "openai", "anthropic"]
+
+[tool.poetry.group.dev.dependencies]
+pytest = "^7.4.4"
+pytest-asyncio = "^0.23.3"
+pytest-cov = "^4.1.0"
+black = "^23.12.1"
+isort = "^5.13.2"
+flake8 = "^7.0.0"
+mypy = "^1.8.0"
+ipython = "^8.20.0"
+
+[tool.poetry.scripts]
+llm-optimizer = "llm_cost_optimizer.cli:main"
+
+[build-system]
+requires = ["poetry-core"]
+build-backend = "poetry.core.masonry.api"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+filterwarnings = [
+    "ignore::DeprecationWarning",
+]
+
+[tool.black]
+line-length = 100
+target-version = ['py39', 'py310', 'py311', 'py312']
+
+[tool.isort]
+profile = "black"
+line_length = 100
+
+[tool.mypy]
+python_version = "3.9"
+warn_return_any = true
+warn_unused_configs = true
+disallow_untyped_defs = true
