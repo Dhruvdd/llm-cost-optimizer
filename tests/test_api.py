@@ -76,3 +76,25 @@ def test_optimization_suggestions(client):
 def test_log_validation_rejects_negative_tokens(client):
     r = client.post("/api/v1/logs", json=_sample_log(input_tokens=-5))
     assert r.status_code == 422
+
+
+def test_stats_counts_errors(client):
+    for status in ("success", "error", "error"):
+        client.post("/api/v1/logs", json=_sample_log(project_name="errors", status=status))
+    stats = client.get("/api/v1/stats", params={"project_name": "errors"}).json()
+    assert stats["total_errors"] == 2
+    assert stats["success_rate"] == 33.33
+
+
+def test_savings_use_real_tokens_and_match_the_projection_window(client):
+    # Input-heavy call: 10,000 in / 100 out on gpt-4 costs $0.306 and would cost
+    # $0.021 on gpt-6.2-sol. The old code split tokens 50/50 and overstated this.
+    client.post("/api/v1/logs", json=_sample_log(
+        project_name="savings", model="gpt-4", input_tokens=10_000,
+        output_tokens=100, total_tokens=10_100, cost=0.306))
+    params = {"project_name": "savings"}
+    data = client.get("/api/v1/analytics/optimization-suggestions", params=params).json()
+    projection = client.get("/api/v1/analytics/cost-projection", params=params).json()
+    assert data["suggestions"][0]["suggested_model"] == "gpt-6.2-sol"
+    assert data["potential_monthly_savings"] == round((0.306 - 0.021) * 30 / 7, 2)
+    assert data["potential_monthly_savings"] < projection["projected_cost"]

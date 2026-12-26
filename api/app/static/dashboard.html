@@ -153,11 +153,13 @@
   <script>
     const API = '/api/v1';
     const fmtUSD = n => '$' + (Number(n) || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    const fmtCall = n => '$' + (Number(n) || 0).toFixed(4);
     const fmtNum = n => (Number(n) || 0).toLocaleString();
     const palette = ['#22d3ee', '#a855f7', '#34d399', '#fbbf24', '#f87171', '#60a5fa', '#f472b6'];
     let charts = {};
 
     Chart.defaults.color = '#8b95a9';
+    Chart.defaults.maintainAspectRatio = false;  // fill the fixed-height .chart-wrap
     Chart.defaults.borderColor = '#1f2a3d';
     Chart.defaults.font.family = "'Inter', sans-serif";
 
@@ -183,6 +185,8 @@
       document.getElementById('kpi-tokens').textContent = fmtNum(s.total_tokens) + ' tokens';
       document.getElementById('kpi-latency').textContent = fmtNum(Math.round(s.average_latency_ms)) + ' ms';
       document.getElementById('kpi-success').textContent = (s.success_rate || 0).toFixed(1) + '%';
+      const errors = s.total_errors || 0;
+      document.getElementById('kpi-errors').textContent = `${fmtNum(errors)} ${errors === 1 ? 'error' : 'errors'}`;
 
       // provider doughnut
       const provs = Object.entries(s.by_provider || {});
@@ -235,7 +239,7 @@
       const banner = document.getElementById('savingsBanner');
       const wrap = document.getElementById('suggestions');
       if (data.potential_monthly_savings > 0) {
-        banner.innerHTML = `<div class="savings-banner">Potential savings: ${fmtUSD(data.potential_monthly_savings)}/mo</div>`;
+        banner.innerHTML = `<div class="savings-banner">Potential savings: up to ${fmtUSD(data.potential_monthly_savings)}/mo. Test quality before you switch.</div>`;
       } else { banner.innerHTML = ''; }
       const list = data.suggestions || [];
       if (!list.length) { wrap.innerHTML = '<div class="empty">No optimization opportunities found 🎉</div>'; return; }
@@ -245,7 +249,7 @@
             <div><strong>${s.current_model}</strong> → <strong style="color:var(--cyan)">${s.suggested_model}</strong></div>
             <div class="save">${fmtUSD(s.potential_monthly_savings)}/mo</div>
           </div>
-          <div class="detail">${s.reason} · ${fmtNum(s.total_calls)} calls · ${fmtUSD(s.current_cost_per_call)} → ${fmtUSD(s.suggested_cost_per_call)} per call</div>
+          <div class="detail">${s.reason} · ${fmtNum(s.total_calls)} calls · ${fmtCall(s.current_cost_per_call)} → ${fmtCall(s.suggested_cost_per_call)} per call</div>
         </div>`).join('');
     }
 

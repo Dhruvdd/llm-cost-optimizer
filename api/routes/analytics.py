@@ -2,7 +2,7 @@
 
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
-from typing import Optional, Dict
+from typing import Optional
 from datetime import datetime, timedelta, timezone
 
 from ..app.database import get_db
@@ -10,49 +10,19 @@ from ..models.llm_log import LLMLog
 
 # Single source of truth for pricing — reuse the SDK's tables (see api/__init__.py
 # which puts the bundled SDK on the path) so the backend and SDK never drift.
-from llm_cost_optimizer.utils.pricing import PRICING, calculate_cost
+from llm_cost_optimizer.utils.pricing import suggest_cheaper_model
 
 router = APIRouter()
+
+# Every figure below is measured over one window, then scaled to 30 days, so
+# savings can be compared directly with projected spend.
+ANALYSIS_DAYS = 7
+MONTH_DAYS = 30
 
 
 def _utcnow() -> datetime:
     """Naive UTC 'now' to match the naive timestamps stored in the DB."""
     return datetime.now(timezone.utc).replace(tzinfo=None)
-
-
-def suggest_cheaper_model(provider: str, current_model: str, avg_tokens: int) -> Dict:
-    """Suggest a cheaper model alternative for a given average token count.
-
-    Tokens are split evenly between input and output for the estimate.
-    """
-    provider = provider.lower()
-
-    if provider not in PRICING:
-        return {}
-
-    half = avg_tokens / 2
-    current_cost = calculate_cost(provider, current_model, half, half)
-    if current_cost == 0.0:
-        return {}
-
-    suggestions = []
-    for model in PRICING[provider]:
-        if model == current_model:
-            continue
-
-        alt_cost = calculate_cost(provider, model, half, half)
-        if 0 < alt_cost < current_cost:
-            savings = current_cost - alt_cost
-            savings_percent = (savings / current_cost) * 100
-            suggestions.append({
-                "model": model,
-                "estimated_cost": round(alt_cost, 6),
-                "savings": round(savings, 6),
-                "savings_percent": round(savings_percent, 2),
-            })
-
-    suggestions.sort(key=lambda x: x["savings"], reverse=True)
-    return suggestions[0] if suggestions else {}
 
 
 @router.get("/analytics/optimization-suggestions")
@@ -76,14 +46,18 @@ async def get_optimization_suggestions(
     if environment:
         query = query.filter(LLMLog.environment == environment)
 
-    # Look at last 7 days
-    start_date = _utcnow() - timedelta(days=7)
+    # Look at the recent window
+    start_date = _utcnow() - timedelta(days=ANALYSIS_DAYS)
     query = query.filter(LLMLog.timestamp >= start_date)
 
     logs = query.all()
 
     if not logs:
-        return {"suggestions": [], "potential_savings": 0.0}
+        return {
+            "suggestions": [],
+            "potential_monthly_savings": 0.0,
+            "analysis_period_days": ANALYSIS_DAYS,
+        }
 
     # Group by model
     model_usage = {}
@@ -93,19 +67,14 @@ async def get_optimization_suggestions(
             model_usage[key] = {
                 "calls": 0,
                 "total_cost": 0.0,
-                "total_tokens": 0,
-                "avg_tokens": 0,
+                "input_tokens": 0,
+                "output_tokens": 0,
             }
 
         model_usage[key]["calls"] += 1
         model_usage[key]["total_cost"] += log.cost
-        model_usage[key]["total_tokens"] += log.total_tokens
-
-    # Calculate averages
-    for key in model_usage:
-        model_usage[key]["avg_tokens"] = (
-            model_usage[key]["total_tokens"] / model_usage[key]["calls"]
-        )
+        model_usage[key]["input_tokens"] += log.input_tokens
+        model_usage[key]["output_tokens"] += log.output_tokens
 
     # Generate suggestions
     suggestions = []
@@ -113,25 +82,31 @@ async def get_optimization_suggestions(
 
     for (provider, model), usage in model_usage.items():
         # Suggest cheaper alternatives
-        alternative = suggest_cheaper_model(provider, model, int(usage["avg_tokens"]))
+        alternative = suggest_cheaper_model(
+            provider, model, usage["input_tokens"], usage["output_tokens"]
+        )
 
-        if alternative:
-            # Calculate potential savings for all calls
-            potential_savings = alternative["savings"] * usage["calls"]
+        # Compare with what was actually paid, using the real input/output split.
+        potential_savings = (
+            usage["total_cost"] - alternative["suggested_cost"] if alternative else 0.0
+        )
+        if potential_savings > 0:
             total_potential_savings += potential_savings
 
             suggestions.append({
                 "type": "model_alternative",
                 "current_provider": provider,
                 "current_model": model,
-                "suggested_model": alternative["model"],
-                "reason": f"You could save {alternative['savings_percent']:.1f}% per call",
+                "suggested_model": alternative["suggested_model"],
+                "reason": f"Up to {potential_savings / usage['total_cost'] * 100:.0f}% cheaper",
                 "current_cost_per_call": round(
                     usage["total_cost"] / usage["calls"], 6
                 ),
-                "suggested_cost_per_call": alternative["estimated_cost"],
+                "suggested_cost_per_call": round(
+                    alternative["suggested_cost"] / usage["calls"], 6
+                ),
                 "total_calls": usage["calls"],
-                "potential_monthly_savings": round(potential_savings * 4, 2),
+                "potential_monthly_savings": round(potential_savings * MONTH_DAYS / ANALYSIS_DAYS, 2),
             })
 
     # Sort by potential savings
@@ -139,8 +114,8 @@ async def get_optimization_suggestions(
 
     return {
         "suggestions": suggestions,
-        "potential_monthly_savings": round(total_potential_savings * 4, 2),
-        "analysis_period_days": 7,
+        "potential_monthly_savings": round(total_potential_savings * MONTH_DAYS / ANALYSIS_DAYS, 2),
+        "analysis_period_days": ANALYSIS_DAYS,
     }
 
 
@@ -164,8 +139,8 @@ async def get_cost_projection(
     if environment:
         query = query.filter(LLMLog.environment == environment)
 
-    # Analyze last 7 days
-    start_date = _utcnow() - timedelta(days=7)
+    # Analyze the recent window
+    start_date = _utcnow() - timedelta(days=ANALYSIS_DAYS)
     query = query.filter(LLMLog.timestamp >= start_date)
 
     logs = query.all()
@@ -179,7 +154,7 @@ async def get_cost_projection(
 
     # Calculate daily average
     total_cost = sum(log.cost for log in logs)
-    daily_average = total_cost / 7
+    daily_average = total_cost / ANALYSIS_DAYS
 
     # Project future cost
     projected_cost = daily_average * days
@@ -188,7 +163,7 @@ async def get_cost_projection(
         "daily_average": round(daily_average, 2),
         "projected_cost": round(projected_cost, 2),
         "projection_days": days,
-        "based_on_last_days": 7,
+        "based_on_last_days": ANALYSIS_DAYS,
         "warning": "Projection assumes current usage patterns remain constant.",
     }
 
@@ -217,7 +192,7 @@ async def get_inefficient_calls(
         query = query.filter(LLMLog.environment == environment)
 
     # Get recent expensive calls
-    start_date = _utcnow() - timedelta(days=7)
+    start_date = _utcnow() - timedelta(days=ANALYSIS_DAYS)
     query = query.filter(LLMLog.timestamp >= start_date)
     query = query.filter(LLMLog.cost >= min_cost)
     query = query.order_by(LLMLog.cost.desc()).limit(limit)
@@ -258,5 +233,5 @@ async def get_inefficient_calls(
     return {
         "inefficient_calls": inefficient_calls,
         "total_found": len(inefficient_calls),
-        "analysis_period_days": 7,
+        "analysis_period_days": ANALYSIS_DAYS,
     }

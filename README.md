@@ -12,7 +12,7 @@ call — tokens, cost, latency, errors — to a self-hosted FastAPI backend with
 built-in analytics **dashboard** and **cost-optimization suggestions**.
 
 > **Why?** LLM bills are opaque. You rarely know which projects, models, or
-> prompts are burning money — or that a call could run on a model 95% cheaper.
+> prompts are burning money — or that a call could run on a cheaper model.
 > This gives you that visibility in a few lines of code.
 
 ---
@@ -31,18 +31,15 @@ built-in analytics **dashboard** and **cost-optimization suggestions**.
 
 ## 📸 Dashboard
 
-The dashboard is served at `/` and reads from the analytics API:
+The dashboard is served at `/` and reads from the analytics API. This is the
+built-in demo data (`llm-optimizer seed`):
 
-```
- Total Spend (30d)   API Calls    Avg Latency    Success Rate
-   $21.36              800           858 ms          97.5%
- ┌──────────────────────────────┐  ┌─────────────────────────┐
- │  cost over time (line)        │  │  spend by provider      │
- └──────────────────────────────┘  └─────────────────────────┘
- ┌──────────────────────────────┐  ┌─────────────────────────┐
- │  cost by model (bar)          │  │  💡 suggestions         │
- └──────────────────────────────┘  └─────────────────────────┘
-```
+![Dashboard showing spend, calls, latency, success rate, cost charts and model suggestions](docs/dashboard.jpg)
+
+Suggestions stay within the same model size class and only name current models.
+Savings use your real input and output tokens over the last 7 days, scaled to 30.
+They also allow for newer Claude models counting about 30% more tokens for the
+same text.
 
 ---
 

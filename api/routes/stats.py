@@ -67,6 +67,7 @@ async def get_stats(
             "total_calls": 0,
             "average_latency_ms": 0.0,
             "success_rate": 0.0,
+            "total_errors": 0,
             "by_provider": {},
             "by_model": {},
             "date_range": {
@@ -123,6 +124,7 @@ async def get_stats(
         "total_calls": total_calls,
         "average_latency_ms": round(average_latency, 2),
         "success_rate": round(success_rate, 2),
+        "total_errors": sum(log.status != "success" for log in logs),
         "by_provider": by_provider,
         "by_model": by_model,
         "date_range": {
