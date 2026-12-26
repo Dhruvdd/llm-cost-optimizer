@@ -48,8 +48,11 @@ same text.
 ### 1. Install the SDK
 
 ```bash
-pip install llm-cost-optimizer
+pip install "llm-cost-optimizer @ git+https://github.com/Dhruvdd/llm-cost-optimizer.git"
 ```
+
+> This project is not on PyPI. The PyPI package with the same name is unrelated,
+> so install from GitHub as shown.
 
 ### 2. Wrap your client
 
@@ -69,6 +72,15 @@ response = client.chat.completions.create(
 
 That's it. Calls are logged to the backend at `http://localhost:8000` by default
 (configurable via `api_url`).
+
+**What is tracked:** OpenAI `chat.completions.create` and Anthropic
+`messages.create` / `messages.stream`, with sync or async clients, streamed or
+not. Other methods, such as OpenAI's `responses.create`, work but are not
+tracked. If a provider does not report token counts (for example, when a stream
+is stopped early), they are estimated and marked `tokens_estimated`.
+
+Calls are sent in the background. When your program exits, it waits up to 5
+seconds for unsent calls.
 
 ### 3. Run the dashboard + API
 
@@ -125,11 +137,13 @@ Interactive docs at `/docs`.
 ## 📦 Install options
 
 ```bash
-pip install llm-cost-optimizer              # SDK only (lean)
-pip install 'llm-cost-optimizer[server]'    # + FastAPI backend & dashboard
-pip install 'llm-cost-optimizer[openai]'    # + OpenAI SDK
-pip install 'llm-cost-optimizer[anthropic]' # + Anthropic SDK
-pip install 'llm-cost-optimizer[all]'       # everything
+# In your own project: SDK only, or with a provider's client included
+pip install "llm-cost-optimizer @ git+https://github.com/Dhruvdd/llm-cost-optimizer.git"
+pip install "llm-cost-optimizer[openai] @ git+https://github.com/Dhruvdd/llm-cost-optimizer.git"
+pip install "llm-cost-optimizer[anthropic] @ git+https://github.com/Dhruvdd/llm-cost-optimizer.git"
+
+# In a clone of this repo: the FastAPI backend and dashboard
+pip install -e ".[server]"
 ```
 
 ## 🛠️ Tech stack

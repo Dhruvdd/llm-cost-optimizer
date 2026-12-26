@@ -29,7 +29,7 @@ def _serve(args: argparse.Namespace) -> int:
         import uvicorn
     except ImportError:
         print("uvicorn is not installed. Install the server extras:\n"
-              "    pip install 'llm-cost-optimizer[server]'", file=sys.stderr)
+              "    pip install -e '.[server]'", file=sys.stderr)
         return 1
 
     try:

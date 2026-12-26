@@ -15,23 +15,13 @@ Get LLM Cost Optimizer running in 5 minutes!
 ```bash
 cd llm-cost-optimizer
 
-# Using Poetry (recommended)
-poetry install
-
-# Or using pip
-pip install -e sdk/
-pip install -r api/requirements.txt  # We'll generate this
+pip install -e ".[server]" openai
 ```
 
 ### 2. Start the Backend API
 
 ```bash
-# Activate virtual environment
-poetry shell
-
-# Run the API
-cd api
-uvicorn app.main:app --reload
+llm-optimizer serve
 ```
 
 The API will start at `http://localhost:8000`
@@ -113,7 +103,7 @@ docker-compose logs -f api
 Install just the SDK:
 
 ```bash
-pip install -e sdk/
+pip install -e .
 ```
 
 Use the same test script from Option 1!
@@ -168,7 +158,7 @@ Visit `http://localhost:8000/docs` for:
 ### Port 8000 already in use
 ```bash
 # Change the port
-uvicorn app.main:app --port 8001
+llm-optimizer serve --port 8001
 ```
 
 ### Database errors
@@ -180,7 +170,7 @@ rm llm_cost_optimizer.db
 ### SDK not found
 ```bash
 # Make sure you're in the right directory
-pip install -e sdk/
+pip install -e .
 ```
 
 ## Next Steps

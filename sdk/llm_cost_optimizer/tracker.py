@@ -2,10 +2,12 @@
 Core tracking functionality for LLM API calls.
 """
 
+import asyncio
 import uuid
 from datetime import datetime, timezone
-from typing import Any, Dict, Optional
+from typing import Any, Callable, Dict, Optional
 import httpx
+from .utils.background import EXIT_TIMEOUT, REQUEST_TIMEOUT, BackgroundSender
 from .utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -44,7 +46,7 @@ class LLMTracker:
         self.project_name = project_name
         self.environment = environment
         self.enabled = enabled
-        self.session = httpx.AsyncClient(timeout=5.0)
+        self._sender = BackgroundSender()
 
         logger.info(
             f"LLMTracker initialized: project={project_name}, env={environment}, "
@@ -112,7 +114,9 @@ class LLMTracker:
         metadata: Optional[Dict[str, Any]] = None,
     ) -> None:
         """
-        Log an LLM API call to the backend.
+        Log an LLM API call to the backend, and wait until it has been sent.
+
+        Wrapped clients do this for you. Use it for calls made some other way.
 
         Args:
             provider: Provider name (openai, anthropic, etc.)
@@ -128,40 +132,58 @@ class LLMTracker:
         if not self.enabled:
             return
 
-        payload = {
-            "call_id": str(uuid.uuid4()),
-            "timestamp": datetime.now(timezone.utc).isoformat(),
-            "project_name": self.project_name,
-            "environment": self.environment,
+        self.record(lambda: {
             "provider": provider,
             "model": model,
             "input_tokens": input_tokens,
             "output_tokens": output_tokens,
-            "total_tokens": input_tokens + output_tokens,
             "cost": cost,
             "latency_ms": latency_ms,
             "status": status,
             "error_message": error_message,
             "metadata": metadata or {},
-        }
+        })
+        await asyncio.to_thread(self.flush)
 
-        try:
-            headers = {}
-            if self.api_key:
-                headers["Authorization"] = f"Bearer {self.api_key}"
+    def record(self, fields: Callable[[], Dict[str, Any]]) -> None:
+        """Queue a call for sending and return at once.
 
-            response = await self.session.post(
-                f"{self.api_url}/api/v1/logs",
-                json=payload,
-                headers=headers,
+        ``fields`` is called later, on the background thread.
+        """
+        if not self.enabled:
+            return
+
+        call_id = str(uuid.uuid4())
+        timestamp = datetime.now(timezone.utc).isoformat()
+
+        def send(client: httpx.Client) -> None:
+            payload = fields()
+            payload.update(
+                call_id=call_id,
+                timestamp=timestamp,
+                project_name=self.project_name,
+                environment=self.environment,
+                total_tokens=payload["input_tokens"] + payload["output_tokens"],
             )
-
+            response = client.post(
+                f"{self.api_url}/api/v1/logs", json=payload, headers=self._headers()
+            )
             if response.status_code not in (200, 201):
                 logger.error(
                     f"Failed to log LLM call: {response.status_code} - {response.text}"
                 )
-        except Exception as e:
-            logger.error(f"Error logging LLM call: {e}")
+
+        self._sender.submit(send)
+
+    def flush(self, timeout: float = EXIT_TIMEOUT) -> bool:
+        """Wait until queued calls are sent. Returns False if it timed out.
+
+        This also happens by itself when the program exits normally.
+        """
+        return self._sender.flush(timeout)
+
+    def _headers(self) -> Dict[str, str]:
+        return {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
 
     async def get_stats(
         self,
@@ -178,6 +200,8 @@ class LLMTracker:
         Returns:
             Dictionary with usage statistics
         """
+        await asyncio.to_thread(self.flush)  # include calls made just before this
+
         params = {
             "project_name": self.project_name,
             "environment": self.environment,
@@ -189,15 +213,12 @@ class LLMTracker:
             params["end_date"] = end_date.isoformat()
 
         try:
-            headers = {}
-            if self.api_key:
-                headers["Authorization"] = f"Bearer {self.api_key}"
-
-            response = await self.session.get(
-                f"{self.api_url}/api/v1/stats",
-                params=params,
-                headers=headers,
-            )
+            async with httpx.AsyncClient(timeout=REQUEST_TIMEOUT) as client:
+                response = await client.get(
+                    f"{self.api_url}/api/v1/stats",
+                    params=params,
+                    headers=self._headers(),
+                )
 
             if response.status_code == 200:
                 return response.json()
@@ -209,12 +230,11 @@ class LLMTracker:
             return {}
 
     async def close(self) -> None:
-        """Close the HTTP session."""
-        await self.session.aclose()
+        """Wait until queued calls are sent."""
+        await asyncio.to_thread(self.flush)
 
     def __enter__(self):
         return self
 
     def __exit__(self, exc_type, exc_val, exc_tb):
-        import asyncio
-        asyncio.run(self.close())
+        self.flush()

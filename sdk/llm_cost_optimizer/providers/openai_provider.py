@@ -1,209 +1,89 @@
 """OpenAI provider implementation."""
 
-import time
-from typing import Any, TYPE_CHECKING
+from typing import Any, Dict, TYPE_CHECKING
+from urllib.parse import urlsplit
 
 if TYPE_CHECKING:
     from ..tracker import LLMTracker
 
-from ..utils.pricing import calculate_cost
-from ..utils.token_counter import count_message_tokens
-from ..utils.background import log_in_background
-from ..utils.logger import get_logger
+from ..utils.token_counter import count_tokens
+from ._tracking import Call, Proxy, TrackedEndpoint, Usage
 
-logger = get_logger(__name__)
+
+class _OpenAIUsage(Usage):
+    hide_usage_chunk = False
+
+    def _read_usage(self, item: Any) -> bool:
+        usage = getattr(item, "usage", None)
+        if usage is None:
+            return False
+        self.input_tokens = usage.prompt_tokens
+        self.output_tokens = usage.completion_tokens
+        self.output_complete = True
+        return True
+
+    def read_response(self, response: Any) -> None:
+        self._read_usage(response)
+
+    def read_event(self, event: Any) -> bool:
+        has_usage = self._read_usage(event)
+        choices = getattr(event, "choices", None) or []
+        for choice in choices:
+            self.output_text += getattr(choice.delta, "content", None) or ""
+        # We asked for this extra chunk, so callers reading choices[0] must not see it.
+        return not (self.hide_usage_chunk and has_usage and not choices)
+
+    def estimate(self, text: str, model: str) -> int:
+        try:
+            return count_tokens(text, model)
+        except Exception:  # e.g. offline, so tiktoken cannot fetch its vocabulary
+            return super().estimate(text, model)
+
+
+class _Completions(TrackedEndpoint):
+    provider = "openai"
+    usage_class = _OpenAIUsage
+
+    def __init__(self, target: Any, tracker: "LLMTracker", is_openai_api: bool):
+        super().__init__(target, tracker)
+        self._is_openai_api = is_openai_api
+
+    def _prepare(self, call: Call, kwargs: Dict[str, Any]) -> Dict[str, Any]:
+        """Ask OpenAI to report usage for streams, which it leaves out by default.
+
+        Other OpenAI-compatible servers may reject the option, so there we only
+        estimate.
+        """
+        if kwargs.get("stream") is not True or not self._is_openai_api:
+            return kwargs
+        options = kwargs.get("stream_options")
+        options = dict(options) if isinstance(options, dict) else {}
+        if options.get("include_usage"):
+            return kwargs
+        call.usage.hide_usage_chunk = True
+        return {**kwargs, "stream_options": {**options, "include_usage": True}}
+
+
+class _Chat(Proxy):
+    def __init__(self, target: Any, tracker: "LLMTracker", is_openai_api: bool):
+        super().__init__(target)
+        self.completions = _Completions(target.completions, tracker, is_openai_api)
+
+
+class _WrappedOpenAI(Proxy):
+    def __init__(self, target: Any, tracker: "LLMTracker"):
+        super().__init__(target)
+        host = urlsplit(str(getattr(target, "base_url", ""))).hostname or ""
+        self.chat = _Chat(target.chat, tracker, host.endswith(".openai.com"))
 
 
 class OpenAIProvider:
-    """Wrapper for OpenAI API client with tracking."""
+    """Wrapper for OpenAI and AsyncOpenAI clients with tracking."""
 
     def __init__(self, client: Any, tracker: "LLMTracker"):
-        """
-        Initialize OpenAI provider.
-
-        Args:
-            client: OpenAI client instance
-            tracker: LLMTracker instance
-        """
         self.client = client
         self.tracker = tracker
 
     def get_wrapped_client(self) -> Any:
-        """
-        Return a wrapped client with tracking enabled.
-
-        Returns:
-            Wrapped OpenAI client
-        """
-        # Create a wrapper class that intercepts API calls
-        class WrappedOpenAI:
-            def __init__(wrapper_self, original_client, provider_instance):
-                wrapper_self._original = original_client
-                wrapper_self._provider = provider_instance
-
-            def __getattr__(wrapper_self, name):
-                attr = getattr(wrapper_self._original, name)
-
-                # Wrap the chat completions specifically
-                if name == "chat":
-                    return wrapper_self._wrap_chat(attr)
-
-                return attr
-
-            def _wrap_chat(wrapper_self, chat_obj):
-                """Wrap the chat object to intercept completions."""
-
-                class WrappedChat:
-                    def __init__(inner_self, original_chat):
-                        inner_self._original = original_chat
-
-                    def __getattr__(inner_self, name):
-                        attr = getattr(inner_self._original, name)
-
-                        if name == "completions":
-                            return inner_self._wrap_completions(attr)
-
-                        return attr
-
-                    def _wrap_completions(inner_self, completions_obj):
-                        """Wrap completions to track API calls."""
-
-                        class WrappedCompletions:
-                            def __init__(comp_self, original_completions):
-                                comp_self._original = original_completions
-
-                            def create(comp_self, **kwargs):
-                                """Tracked create method."""
-                                start_time = time.time()
-                                model = kwargs.get("model", "unknown")
-                                messages = kwargs.get("messages", [])
-
-                                try:
-                                    # Make the actual API call
-                                    response = comp_self._original.create(**kwargs)
-
-                                    # Calculate metrics
-                                    latency_ms = (time.time() - start_time) * 1000
-
-                                    # Extract token usage from response
-                                    if hasattr(response, "usage"):
-                                        input_tokens = response.usage.prompt_tokens
-                                        output_tokens = response.usage.completion_tokens
-                                    else:
-                                        # Fallback to estimation
-                                        input_tokens = count_message_tokens(messages, model)
-                                        output_tokens = 0
-
-                                    # Calculate cost
-                                    cost = calculate_cost(
-                                        "openai", model, input_tokens, output_tokens
-                                    )
-
-                                    # Log to backend (fire-and-forget)
-                                    log_in_background(
-                                        wrapper_self._provider.tracker.log_llm_call(
-                                            provider="openai",
-                                            model=model,
-                                            input_tokens=input_tokens,
-                                            output_tokens=output_tokens,
-                                            cost=cost,
-                                            latency_ms=latency_ms,
-                                            status="success",
-                                            metadata={
-                                                "temperature": kwargs.get("temperature"),
-                                                "max_tokens": kwargs.get("max_tokens"),
-                                                "top_p": kwargs.get("top_p"),
-                                            },
-                                        )
-                                    )
-
-                                    return response
-
-                                except Exception as e:
-                                    latency_ms = (time.time() - start_time) * 1000
-
-                                    # Log error (fire-and-forget)
-                                    log_in_background(
-                                        wrapper_self._provider.tracker.log_llm_call(
-                                            provider="openai",
-                                            model=model,
-                                            input_tokens=0,
-                                            output_tokens=0,
-                                            cost=0.0,
-                                            latency_ms=latency_ms,
-                                            status="error",
-                                            error_message=str(e),
-                                        )
-                                    )
-
-                                    # Re-raise the original exception
-                                    raise
-
-                            async def acreate(comp_self, **kwargs):
-                                """Tracked async create method."""
-                                start_time = time.time()
-                                model = kwargs.get("model", "unknown")
-                                messages = kwargs.get("messages", [])
-
-                                try:
-                                    # Make the actual API call
-                                    response = await comp_self._original.create(**kwargs)
-
-                                    # Calculate metrics
-                                    latency_ms = (time.time() - start_time) * 1000
-
-                                    # Extract token usage
-                                    if hasattr(response, "usage"):
-                                        input_tokens = response.usage.prompt_tokens
-                                        output_tokens = response.usage.completion_tokens
-                                    else:
-                                        input_tokens = count_message_tokens(messages, model)
-                                        output_tokens = 0
-
-                                    # Calculate cost
-                                    cost = calculate_cost(
-                                        "openai", model, input_tokens, output_tokens
-                                    )
-
-                                    # Log to backend
-                                    await wrapper_self._provider.tracker.log_llm_call(
-                                        provider="openai",
-                                        model=model,
-                                        input_tokens=input_tokens,
-                                        output_tokens=output_tokens,
-                                        cost=cost,
-                                        latency_ms=latency_ms,
-                                        status="success",
-                                        metadata={
-                                            "temperature": kwargs.get("temperature"),
-                                            "max_tokens": kwargs.get("max_tokens"),
-                                            "top_p": kwargs.get("top_p"),
-                                        },
-                                    )
-
-                                    return response
-
-                                except Exception as e:
-                                    latency_ms = (time.time() - start_time) * 1000
-
-                                    await wrapper_self._provider.tracker.log_llm_call(
-                                        provider="openai",
-                                        model=model,
-                                        input_tokens=0,
-                                        output_tokens=0,
-                                        cost=0.0,
-                                        latency_ms=latency_ms,
-                                        status="error",
-                                        error_message=str(e),
-                                    )
-
-                                    raise
-
-                            def __getattr__(comp_self, name):
-                                return getattr(comp_self._original, name)
-
-                        return WrappedCompletions(completions_obj)
-
-                return WrappedChat(chat_obj)
-
-        return WrappedOpenAI(self.client, self)
+        """Return a client that behaves the same, with chat completions tracked."""
+        return _WrappedOpenAI(self.client, self.tracker)

@@ -23,17 +23,17 @@ packages = [{ include = "llm_cost_optimizer", from = "sdk" }]
 
 [tool.poetry.dependencies]
 python = "^3.9"
-# Core SDK runtime (kept lean — `pip install llm-cost-optimizer`)
+# Core SDK runtime (kept lean)
 httpx = ">=0.26,<1.0"
 tiktoken = ">=0.8,<1.0"  # 0.8 is the first release with Python 3.13 wheels
-# Self-hosted backend + dashboard: `pip install 'llm-cost-optimizer[server]'`
+# Self-hosted backend + dashboard: `pip install -e '.[server]'`
 fastapi = {version = ">=0.115,<1.0", optional = true}
 uvicorn = {extras = ["standard"], version = ">=0.27,<1.0", optional = true}
 sqlalchemy = {version = "^2.0.25", optional = true}
 pydantic = {version = "^2.5.3", optional = true}
 python-dotenv = {version = "^1.0.0", optional = true}
 psycopg2-binary = {version = "^2.9.9", optional = true}
-# Provider SDKs (bring your own): `pip install 'llm-cost-optimizer[openai]'`
+# Provider SDKs (bring your own): the `openai` and `anthropic` extras
 openai = {version = ">=1.12", optional = true}
 anthropic = {version = ">=0.18", optional = true}
 
